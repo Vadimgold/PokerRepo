@@ -1,0 +1,19 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#10241e"><meta name="referrer" content="no-referrer"><title>Ривер — покер с друзьями</title><link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script></head>
+<body><header><a href="/" class="brand"><span class="mark">♠</span> Ривер</a><span class="header-note">Техасский холдем</span></header>
+<main>
+<section id="lobby" class="lobby">
+<div class="cover"><div class="art" aria-hidden="true"><div class="art-card back"></div><div class="art-card black"><b>A</b><em>♠</em><strong>♠</strong></div><div class="art-card red"><b>A</b><em>♥</em><strong>♥</strong></div><i class="chip c1"></i><i class="chip c2"></i><i class="chip c3"></i></div>
+<div class="cover-text"><h1>Покер<br>с друзьями</h1><p>Частный стол на 2–9 игроков</p></div></div>
+<form id="entry" class="entry"><h2 id="form-title">Создать стол</h2><p id="intro">Пригласи друзей по ссылке после создания.</p>
+<label>Твой ник<input id="nick" maxlength="20" autocomplete="nickname" placeholder="Например, Вадим" required></label>
+<div id="settings" class="pair"><label>Стартовый стек<input id="buyin" type="number" value="2000" min="4" max="1000000" required></label><label>Большой блайнд<input id="blind" type="number" value="20" min="2" max="1000" step="2" required></label></div>
+<button class="main-button" id="enter">Создать стол</button><a id="resume" hidden>Вернуться за свой стол</a>
+</form></section>
+<section id="room" hidden>
+<div class="topline"><div><p class="kicker" id="hand"></p><h1>Игровой стол</h1></div><button class="secondary" id="invite">Скопировать приглашение</button></div>
+<div id="connection" role="status"></div>
+<div class="game-grid"><div class="felt"><div class="felt-border"><div id="seats" class="seats"></div><div class="center"><p id="street" class="kicker"></p><div id="board" class="cards"></div><div id="pot"></div></div>
+<div class="pocket"><p class="kicker">Твои карты</p><div id="pocket" class="cards"></div></div></div></div>
+<aside class="panel"><div id="actions"></div><details><summary>История раздачи</summary><ol id="log"></ol></details></aside></div>
+</section><p id="message" role="status" aria-live="polite" hidden></p></main></body></html>
+

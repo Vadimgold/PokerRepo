@@ -1,0 +1,5 @@
+CREATE TABLE rooms (
+  id TEXT PRIMARY KEY NOT NULL,
+  version INTEGER NOT NULL,
+  state TEXT NOT NULL
+);
