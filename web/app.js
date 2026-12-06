@@ -6,6 +6,94 @@ if (!/^[a-f0-9]{64}$/.test(seatToken || '')) {
   seatToken = Array.from(crypto.getRandomValues(new Uint8Array(32)), v=>v.toString(16).padStart(2,'0')).join('');
   localStorage.setItem('river.key',seatToken);
 }
+
+// All table sounds are synthesized locally after a browser user gesture.
+let audio, noiseBuffer;
+let soundOn = localStorage.getItem('river.sound') !== 'off';
+let lastTurn = '', lastTick = -1;
+function reflectSound() {
+  $('sound').textContent = soundOn ? 'Звук включён' : 'Звук выключен';
+  $('sound').setAttribute('aria-pressed',String(soundOn));
+}
+async function unlockSound() {
+  if (!soundOn) return;
+  const Context = window.AudioContext || window.webkitAudioContext;
+  if (!Context) return;
+  try {
+    audio ||= new Context();
+    if (audio.state !== 'running') await audio.resume();
+  } catch { /* The next gesture can unlock audio on mobile browsers. */ }
+}
+document.addEventListener('pointerdown',unlockSound,{passive:true});
+document.addEventListener('keydown',unlockSound);
+$('sound').onclick=async ()=>{
+  soundOn=!soundOn;
+  localStorage.setItem('river.sound',soundOn?'on':'off');reflectSound();
+  if (soundOn) {await unlockSound();tone(620,0,.12,.07);}
+  else if (audio) await audio.suspend().catch(()=>{});
+};
+reflectSound();
+function canPlay() {return soundOn && audio?.state==='running';}
+function tone(frequency,delay,duration,volume) {
+  if (!canPlay()) return;
+  const now=audio.currentTime+delay,osc=audio.createOscillator(),gain=audio.createGain();
+  osc.type='sine';osc.frequency.value=frequency;
+  gain.gain.setValueAtTime(.0001,now);gain.gain.exponentialRampToValueAtTime(volume,now+.011);
+  gain.gain.exponentialRampToValueAtTime(.0001,now+duration);
+  osc.connect(gain);gain.connect(audio.destination);osc.start(now);osc.stop(now+duration+.01);
+  osc.onended=()=>{osc.disconnect();gain.disconnect();};
+}
+function cardSound(delay,frequency,duration) {
+  if (!canPlay()) return;
+  if (!noiseBuffer) {
+    noiseBuffer=audio.createBuffer(1,Math.ceil(audio.sampleRate*.34),audio.sampleRate);
+    const samples=noiseBuffer.getChannelData(0);
+    for (let i=0;i<samples.length;i++) samples[i]=Math.random()*2-1;
+  }
+  const t=audio.currentTime+delay,src=audio.createBufferSource(),band=audio.createBiquadFilter(),gain=audio.createGain();
+  src.buffer=noiseBuffer;band.type='bandpass';band.Q.value=.8;
+  band.frequency.setValueAtTime(frequency,t);band.frequency.exponentialRampToValueAtTime(frequency*.55,t+duration);
+  gain.gain.setValueAtTime(.0001,t);gain.gain.exponentialRampToValueAtTime(.22,t+.006);
+  gain.gain.exponentialRampToValueAtTime(.0001,t+duration);
+  src.connect(band);band.connect(gain);gain.connect(audio.destination);
+  src.start(t,Math.random()*.1,duration);src.onended=()=>{src.disconnect();band.disconnect();gain.disconnect();};
+}
+function tableSounds(previous,current) {
+  const dealing=previous && current.hand>previous.hand;
+  if (dealing) {
+    for (let i=0;i<9;i++) cardSound(i*.032,2400+i*110,.06);
+    cardSound(.34,1850,.13);cardSound(.49,2350,.12);
+  } else if (previous && current.hand===previous.hand && current.board.length>previous.board.length) {
+    for (let i=previous.board.length;i<current.board.length;i++)
+      cardSound((i-previous.board.length)*.09,2600,.095);
+  }
+  const turn=current.actor===current.me && current.legal ?
+    [current.hand,current.stage,current.actor,current.deadline].join('/') : '';
+  if (turn!==lastTurn) {
+    lastTurn=turn;lastTick=-1;
+    if (turn && current.deadline>Date.now()) {
+      const delay=dealing ? .64 : .06;
+      tone(554,delay,.13,.085);tone(831,delay+.13,.22,.075);
+    }
+  }
+}
+function updateClock() {
+  if (!state || state.actor<0 || !state.deadline) return;
+  const secs=Math.max(0,Math.ceil((state.deadline-Date.now())/1000));
+  const label=$('clock');
+  if(label) {
+    label.textContent=Math.floor(secs/60)+':'+String(secs%60).padStart(2,'0');
+    label.classList.toggle('urgent',secs<=10);
+  }
+  if(lastTurn && lastTick!==secs && !$('connection').textContent) {
+    if(secs===10 || (secs<=5 && secs>0)) tone(secs===10?700:940,0,.09,.07);
+    if(secs===0 && lastTick>0) tone(415,0,.17,.07);
+  }
+  lastTick=secs;
+  updateTimeout();
+}
+setInterval(updateClock,250);
+
 const fmt = n=>n.toLocaleString('ru-RU');
 function el(tag,text,cls) {
   const node = document.createElement(tag);
@@ -31,7 +119,8 @@ async function request(body, since) {
 }
 function schedule() {
   clearTimeout(timer);
-  if (roomId && !document.hidden) timer=setTimeout(refresh,state?1800:4500);
+  const active=state?.actor>=0;
+  if (roomId && (!document.hidden || active)) timer=setTimeout(refresh,document.hidden?3500:state?1400:4500);
 }
 async function refresh() {
   if (!roomId || busy) return;
@@ -49,7 +138,7 @@ async function refresh() {
     else { $('intro').textContent=e.message; $('enter').disabled=true; }
   } finally { schedule(); }
 }
-document.addEventListener('visibilitychange',()=>{clearTimeout(timer);if (!document.hidden) refresh();});
+document.addEventListener('visibilitychange',()=>{clearTimeout(timer);if (!document.hidden) refresh(); else schedule();});
 window.addEventListener('online',refresh);
 async function submit(body) {
   if (busy) return;
@@ -81,24 +170,56 @@ function card(value) {
   const suit=Math.floor(value/13), n=el('span',undefined,'card'+([1,2].includes(suit)?' red':''));
   n.append(el('b',ranks[value%13]),el('i',suits[suit]));return n;
 }
+
+const sixPlaces=[[50,87],[14,71],[14,28],[50,13],[86,28],[86,71]];
+const ninePlaces=[[50,89],[25,83],[11,64],[11,33],[32,13],[68,13],[89,33],[89,64],[75,83]];
+function drawSeats() {
+  const count=state.players.length;
+  const places=count<=6?sixPlaces:ninePlaces;
+  const seats=places.map(([x,y])=>{
+    const slot=el('div','Свободно','seat vacant');
+    slot.style.setProperty('--x',x+'%');slot.style.setProperty('--y',y+'%');
+    return slot;
+  });
+  for(let offset=0;offset<count;offset++) {
+    const i=(state.me+offset)%count, p=state.players[i];
+    const seat=seats[Math.round(offset*places.length/count)];
+    seat.className='seat'+(i===state.me?' mine':'')+(i===state.actor?' active':'')+(p.folded?' folded':'');
+    const name=el('strong',p.name+(i===state.me?' · ты':''));name.title=p.name;
+    seat.replaceChildren(name,el('span',fmt(p.chips),'chips'),el('small',p.status));
+    if(i===state.button) {const dealer=el('span','D','dealer');dealer.title='Дилер';seat.append(dealer);}
+    if(p.cards.length && i!==state.me && !p.folded) {
+      const hand=el('div',undefined,'seat-hand');
+      for(const value of p.cards) {
+        if(value==null) hand.append(el('span',undefined,'mini back'));
+        else {const suit=Math.floor(value/13);hand.append(el('span',ranks[value%13]+suits[suit],'mini'+([1,2].includes(suit)?' red':'')));}
+      }
+      seat.append(hand);
+    }
+  }
+  $('seats').replaceChildren(...seats);
+}
 function show(snapshot) {
   if (state && snapshot.version<=state.version) return;
+  const previous=state;
   state=snapshot; localStorage.setItem('river.last',roomId);
   $('lobby').hidden=true;$('room').hidden=false;
-  $('hand').textContent=(state.hand?'Раздача №'+state.hand:'Лобби')+' · Блайнды '+state.blind/2+'/'+state.blind;
-  $('seats').replaceChildren(...state.players.map((p,i)=>{
-    const seat=el('div',undefined,'seat'+(i===state.actor?' active':'')+(p.folded?' folded':''));
-    seat.append(el('b',p.name+(i===state.me?' · ты':'')),el('span',fmt(p.chips)),el('small',(state.button===i?'D · ':'')+p.status));
-    if (state.stage===5 && i!==state.me && p.cards.some(c=>c!=null))
-      seat.append(el('span',p.cards.map(c=>ranks[c%13]+suits[Math.floor(c/13)]).join(' '),'revealed'));
-    return seat;
-  }));
+  $('hand').textContent=(state.hand?'Раздача №'+state.hand:'Сбор игроков')+' · Блайнды '+state.blind/2+'/'+state.blind;
+  drawSeats();
   $('street').textContent=state.stageName;
-  $('board').replaceChildren(...Array.from({length:5},(_,i)=>card(state.board[i])));
-  $('pocket').replaceChildren(...Array.from({length:2},(_,i)=>card(state.players[state.me].cards[i])));
+  $('board').replaceChildren(...Array.from({length:5},(_,i)=>{
+    const n=card(state.board[i]);
+    if(previous && state.board[i]!=null && (state.hand!==previous.hand || i>=previous.board.length)) n.classList.add('fresh');
+    return n;
+  }));
+  const me=state.players[state.me];
+  $('pocket').replaceChildren(...Array.from({length:2},(_,i)=>{
+    const n=card(me.cards[i]);if(previous && previous.hand!==state.hand && me.cards.length) n.classList.add('fresh');return n;
+  }));
+  $('stack').textContent='Стек '+fmt(me.chips);
   $('pot').textContent=state.stage===5?'Раздача завершена':'Банк · '+fmt(state.pot);
   $('log').replaceChildren(...state.log.map(line=>el('li',line)));
-  renderActions();
+  renderActions();tableSounds(previous,state);updateClock();
 }
 function updateTimeout() {
   const b=$('timeout'); if(b) b.hidden=Date.now()<state.deadline;
@@ -109,27 +230,30 @@ function renderActions() {
   if (state.stage===0 || state.stage===5) {
     area.append(el('h2',state.stage===5?'Итог раздачи':'Сбор игроков'));
     for (const win of state.payouts) area.append(el('p',win.name+' +'+fmt(win.amount)+' · '+win.label,'win'));
+    const between=el('div',undefined,'between');area.append(between);
     const ready=state.players.filter(p=>p.chips>0).length>=2;
     if (!ready) area.append(el('p','Для начала нужны два игрока с фишками.','small-info'));
-    if (!player.chips) area.append(btn('Получить '+fmt(state.buyIn)+' фишек',()=>move('rebuy'),'secondary wide'));
+    if (!player.chips) between.append(btn('Получить '+fmt(state.buyIn)+' фишек',()=>move('rebuy'),'secondary wide'));
     const deal=btn(state.hand?'Следующая раздача':'Начать раздачу',()=>move('start'),'main-button wide');
-    deal.disabled=!ready;area.append(deal,btn('Покинуть стол',()=>move('leave'),'secondary wide'));
+    deal.disabled=!ready;between.append(deal,btn('Покинуть стол',()=>move('leave'),'secondary wide'));
     return;
   }
+  const turnLine=el('div',undefined,'turn-line');
+  const clock=el('span',undefined,'clock');clock.id='clock';clock.title='Осталось времени на ход';
+  turnLine.append(el('h2',state.legal?'Твой ход':'Ходит '+state.players[state.actor].name),clock);area.append(turnLine);
   if (!state.legal) {
-    area.append(el('h2','Ходит '+state.players[state.actor].name));
     area.append(el('p',!player.cards.length?'Ты присоединишься к следующей раздаче.':player.folded?'Ты сбросил карты.':!player.chips?'Ты в олл-ине.':'Ждём решения игрока.','small-info'));
     const skip=btn('Завершить просроченный ход',()=>move('timeout'));skip.id='timeout';area.append(skip);updateTimeout();return;
   }
   const l=state.legal;
-  area.append(el('h2','Твой ход'));
+  const layout=el('div',undefined,'action-layout');area.append(layout);
   const row=el('div',undefined,'button-row');
-  row.append(btn('Фолд',()=>move('fold')),btn(l.call?'Колл '+fmt(l.call):'Чек',()=>move('call'),'main-button'));area.append(row);
+  row.append(btn('Фолд',()=>move('fold'),'secondary fold'),btn(l.call?'Колл '+fmt(l.call):'Чек',()=>move('call'),'main-button'));layout.append(row);
   if (!l.raise) return;
   const label=el('label',state.bet?'Повысить до':'Размер ставки');
   const input=el('input');input.type='number';input.min=l.min;input.max=l.max;input.step=1;
   const slider=el('input');slider.type='range';slider.min=l.min;slider.max=l.max;slider.step=1;slider.setAttribute('aria-label','Размер ставки');
-  const confirm=btn('',()=>{if(input.reportValidity()) move('raise',Number(input.value));},'main-button wide');
+  const confirm=btn('',()=>{if(input.reportValidity()) move('raise',Number(input.value));},'main-button confirm');
   function select(value) {
     const n=Math.min(l.max,Math.max(l.min,Math.round(value)));slider.value=n;input.value=n;
     confirm.textContent=(n===l.max?'Олл-ин до ':state.bet?'Повысить до ':'Поставить ')+fmt(n);confirm.disabled=false;
@@ -140,7 +264,10 @@ function renderActions() {
   const presets=el('div',undefined,'presets');
   for (const factor of [1.5,2,3]) presets.append(btn('×'+String(factor).replace('.',','),()=>select(state.pot*factor),'small'));
   presets.append(btn('Олл-ин',()=>select(l.max),'small'));
-  area.append(label,slider,el('span','Быстрая ставка от банка','small-info'),presets,confirm);select(l.min);
+  const controls=el('div',undefined,'raise-controls');
+  controls.append(label,confirm,slider);presets.setAttribute('aria-label','Множители от банка');
+  for(const b of presets.children) if(b.textContent.startsWith('×')) b.textContent+=' банка';
+  controls.append(presets);layout.append(controls);select(l.min);
 }
 if(roomId) {
   $('settings').hidden=true;$('form-title').textContent='Занять место';$('intro').textContent='Подключаемся к столу…';
