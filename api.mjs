@@ -1,4 +1,4 @@
-import {GameError,roomState,join,start,act,view,advanceClock} from './engine.mjs';
+import {GameError,roomState,join,manage,removeSeat,act,view,advanceClock} from './engine.mjs';
 
 function reply(data, status=200) {
   return Response.json(data,{status,headers:{'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff','X-Table-Time':String(Date.now())}});
@@ -23,7 +23,7 @@ export async function api(request, db) {
     if (!route[1]) {
       if (request.method !== 'POST') return reply({error:'Нужна ссылка на стол.'},404);
       const id = crypto.randomUUID().replaceAll('-','');
-      const r = roomState(body.blind, body.buyIn);
+      const r = roomState(body.blind, body.buyIn, body.mode);
       join(r,key,body.name);
       await db.prepare('INSERT INTO rooms (id, version, state) VALUES (?, 1, ?)').bind(id,JSON.stringify(r)).run();
       return reply({id,state:view(r,key,1)},201);
@@ -34,6 +34,8 @@ export async function api(request, db) {
     let row = await readRoom();
     if (!row) return reply({error:'Стол по этой ссылке не найден.'},404);
     let r = JSON.parse(row.state);
+    const removed = () => reply({removed:true,error:'Администратор удалил тебя из этого лобби.'},403);
+    if (r.blocked?.includes(key)) return removed();
     let me = r.players.findIndex(p=>p.key === key);
     if (me >= 0 && advanceClock(r)) {
       const result = await saveRoom(r,row.version);
@@ -41,12 +43,13 @@ export async function api(request, db) {
       else {
         row = await readRoom();
         r = JSON.parse(row.state);
+        if (r.blocked?.includes(key)) return removed();
         me = r.players.findIndex(p=>p.key === key);
       }
       if (body.move === 'timeout' && me >= 0) return reply({state:view(r,key,row.version)});
     }
     if (request.method === 'GET') {
-      if (me < 0) return reply({join:true,blind:r.blind,buyIn:r.buyIn,count:r.players.length});
+      if (me < 0) return reply({join:true,mode:r.mode || 'holdem',blind:r.blind,buyIn:r.buyIn,count:r.players.length});
       if (url.searchParams.get('v') === String(row.version)) return new Response(null,{status:204,headers:{'Cache-Control':'no-store'}});
       return reply({state:view(r,key,row.version)});
     }
@@ -56,13 +59,16 @@ export async function api(request, db) {
     } else {
       if (me < 0) return reply({error:'Ты не за этим столом.'},403);
       if (row.version !== body.version) return reply({error:'Стол уже обновился. Проверь текущий ход.'},409);
-      if (body.move === 'start') start(r);
+      if (['start','pause','resume','kick','restart'].includes(body.move)) {
+        if (me!==0) return reply({error:'Только администратор управляет столом.'},403);
+        manage(r,me,body.move,body.target);
+      }
       else if (body.move === 'rebuy') {
         if (r.players[me].chips || (r.stage !== 0 && r.stage !== 5)) throw new GameError('Новый стек доступен между раздачами игроку без фишек.');
         r.players[me].chips = r.buyIn; r.players[me].status = 'Новый стек';
       } else if (body.move === 'leave') {
         if (r.stage !== 0 && r.stage !== 5) throw new GameError('Покинуть место можно между раздачами.');
-        r.players.splice(me,1); if (me <= r.button) r.button--;
+        removeSeat(r,me);
       } else if (body.move === 'timeout') {
         throw new GameError('Время хода ещё не истекло.');
       } else act(r,me,body.move,body.amount);

@@ -4,13 +4,91 @@ import {DatabaseSync} from 'node:sqlite';
 import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join as pathJoin} from 'node:path';
-import {roomState,join,start,act,legal,rankSeven,view,advanceClock} from '../engine.mjs';
+import {roomState,join,start,act,legal,rankSeven,view,advanceClock,manage,removeSeat} from '../engine.mjs';
 import {api} from '../api.mjs';
 function table(stacks) {
   const r=roomState(20,2000);
   stacks.forEach((chips,i)=>{join(r,String(i),'Player '+i);r.players[i].chips=chips;});
   start(r);return r;
 }
+function bombTable(stacks,ante=1) {
+  const r=roomState(ante,100,'bomb');
+  stacks.forEach((chips,i)=>{join(r,String(i),'P'+i);r.players[i].chips=chips;});
+  start(r);return r;
+}
+test('nine-seat bomb pot deals four private cards, equal antes and two complete boards',()=>{
+  const r=bombTable(Array(9).fill(100),5);
+  assert.equal(r.stage,2);assert.equal(r.actor,1);
+  assert.deepEqual(r.players.map(p=>[p.cards.length,p.chips,p.total,p.round,p.blindRole]),Array(9).fill([4,95,5,0,'']));
+  assert.equal(r.board.length,3);assert.equal(r.secondBoard.length,3);
+  assert.deepEqual(view(r,'0',1).players[1].cards,[null,null,null,null]);
+  while(r.stage!==5) act(r,r.actor,'call');
+  const visible=[...r.players.flatMap(p=>p.cards),...r.board,...r.secondBoard];
+  assert.equal(visible.length,46);assert.equal(new Set(visible).size,46);
+  assert.equal(r.deck.length,3);assert.equal(r.players.reduce((n,p)=>n+p.chips,0),900);
+  assert.deepEqual(r.payouts.map(p=>p.board).filter((v,i,a)=>a.indexOf(v)===i),[1,2]);
+});
+
+test('Omaha cannot play the royal flush on the board or use three private cards',()=>{
+  const r=bombTable([100,100]);
+  r.players[0].cards=[13,14,15,16];
+  r.board=[8,9,10,11,12];r.secondBoard=[17,18,35,50,38];
+  const v=view(r,'0',1);
+  assert.equal(v.handLabel,'Старшая карта · A');
+  assert.equal(v.secondLabel,'Старшая карта · A');
+});
+
+test('two boards split each side pot, first board gets the odd chip',()=>{
+  const r=bombTable([11,21,31]);
+  r.stage=4;r.board=[12,17,45,27,35];r.secondBoard=[11,29,20,49,26];
+  r.players[0].cards=[51,38,5,28];r.players[1].cards=[50,37,0,15];r.players[2].cards=[10,36,13,1];
+  act(r,1,'raise',20);act(r,2,'call');act(r,0,'call');
+  assert.deepEqual(r.players.map(p=>p.chips),[17,36,10]);
+  assert.deepEqual(r.payouts.map(p=>[p.name,p.board,p.amount]),[['P0',1,17],['P1',2,26],['P1',1,10]]);
+});
+
+test('a player can scoop both boards, and tied boards split their own half',()=>{
+  for(const tie of [false,true]) {
+    const r=bombTable([10,10]);
+    r.stage=4;r.board=[0,16,32,48,10];r.secondBoard=[1,17,33,47,23];
+    r.players[0].cards=[12,25,2,6];r.players[1].cards=tie?[38,51,3,7]:[11,24,3,7];
+    act(r,r.actor,'raise',9);act(r,r.actor,'call');
+    assert.deepEqual(r.players.map(p=>p.chips),tie?[10,10]:[20,0]);
+  }
+});
+
+test('pause survives reload and preserves remaining turn and all-in reveal times',()=>{
+  let r=bombTable([100,100]);
+  const old=r.deadline;
+  assert.throws(()=>manage(r,1,'pause'));
+  manage(r,0,'pause',null,old-12500);
+  r=JSON.parse(JSON.stringify(r));
+  assert.equal(advanceClock(r,old+60000),false);assert.throws(()=>act(r,r.actor,'call'));
+  manage(r,0,'resume',null,old+60000);assert.equal(r.deadline,old+72500);
+  act(r,r.actor,'raise',99);act(r,r.actor,'call');
+  const due=r.revealAt;
+  manage(r,0,'pause',null,due-500);
+  assert.equal(advanceClock(r,due+60000),false);
+  manage(r,0,'resume',null,due+60000);
+  for(const lengths of [[4,3],[4,4],[5,4],[5,5]]) {
+    assert.equal(advanceClock(r,r.revealAt-1),false);
+    advanceClock(r,r.revealAt);assert.deepEqual([r.board.length,r.secondBoard.length],lengths);
+  }
+  advanceClock(r,r.revealAt);assert.equal(r.stage,5);
+});
+
+test('kick revokes the seat, restart resets stacks, host transfers on departure',()=>{
+  const r=bombTable([30,40,50]);
+  assert.throws(()=>manage(r,1,'restart'));assert.throws(()=>manage(r,0,'kick','P0'));
+  manage(r,0,'kick','P1');
+  assert.notEqual(r.actor,1);assert.throws(()=>view(r,'1',1));assert.throws(()=>join(r,'1','New'));
+  manage(r,0,'restart');
+  assert.equal(r.hand,1);assert.equal(r.stage,2);assert.equal(r.mode,'bomb');
+  assert.deepEqual(r.players.map(p=>[p.name,p.chips,p.total]),[['P0',99,1],['P2',99,1]]);
+  assert.throws(()=>join(r,'1','New'));
+  act(r,r.actor,'fold');removeSeat(r,0);assert.equal(view(r,'2',1).admin,true);
+  manage(r,0,'restart');assert.equal(r.stage,0);assert.equal(r.players[0].chips,100);
+});
 test('heads-up blinds, blind option, postflop order and button rotation',()=>{
   const r=table([2000,2000]);
   assert.equal(r.actor,r.button);assert.deepEqual(r.players.map(p=>p.round),[10,20]);

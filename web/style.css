@@ -57,3 +57,13 @@ input:not([type=range]){width:100%;min-width:0;background:#131b23;color:var(--in
  #pocket .card{width:29px;height:38px;font-size:.95rem}#actions{padding:11px 12px;min-height:75px}.action-layout{grid-template-columns:1fr;gap:8px}.button-row button{padding:8px}.history{margin-top:8px}
 }
 @media(prefers-reduced-motion:reduce){.fresh{animation:none}}
+select{font:inherit;background:#131b23;color:var(--ink);border:1px solid var(--line);padding:9px 10px;border-radius:8px;max-width:100%}
+#settings{display:grid;gap:12px}#mode-help{margin:0;line-height:1.45}
+.board-row,.admin-tools{display:flex;align-items:center;gap:6px}
+.board-tag{color:#e1f2f0;font:700 .72rem/1 system-ui;width:1em;text-align:center}
+.host-mark{color:var(--gold);margin-right:3px}
+.admin-tools{flex-wrap:wrap;gap:10px;margin:12px 0 3px}.admin-tools label{display:flex;align-items:center;gap:5px}
+.bomb #combination{white-space:pre-line}.bomb .center{gap:4px}
+.bomb .center .card{width:clamp(30px,3.4vw,44px);height:clamp(38px,4.4vw,57px)}
+@media(min-width:681px){.bomb .console{grid-template-columns:minmax(218px,.4fr) 1fr}}
+@media(max-width:680px){.bomb .arena{min-height:360px}.bomb .center .card{width:clamp(21px,5.7vw,33px);height:clamp(30px,7.5vw,44px)}.bomb .board-row{gap:3px}.bomb .board-tag{font-size:.62rem}.bomb .mini{font-size:.62rem;padding:1px 2px}}

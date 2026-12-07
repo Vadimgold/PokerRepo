@@ -51,9 +51,20 @@ export function rankSeven(cards) {
   return best;
 }
 
-function handLabel(cards, board) {
+function handScore(cards, board, mode) {
+  if (mode !== 'bomb') return rankSeven([...cards,...board]);
+  let best = -1;
+  for (let a=0; a<cards.length; a++) for (let b=a+1; b<cards.length; b++)
+    for (let i=0; i<board.length; i++) for (let j=i+1; j<board.length; j++)
+      for (let k=j+1; k<board.length; k++)
+        best = Math.max(best,rankFive([cards[a],cards[b],board[i],board[j],board[k]]));
+  return best;
+}
+
+function handLabel(cards, board, mode) {
   if (!cards.length) return '';
-  const score = rankSeven([...cards, ...board]);
+  const score = handScore(cards,board,mode);
+  if (score<0) return '';
   const category = Math.floor(score / 15**5);
   const ranks = '23456789TJQKA'.split('');
   ranks[8] = '10';
@@ -63,13 +74,16 @@ function handLabel(cards, board) {
   return categoryNames[category] + ' · ' + first;
 }
 
-export function roomState(blind, buyIn) {
-  requireRule(Number.isInteger(blind) && blind >= 2 && blind <= 1000 && blind % 2 === 0, 'Большой блайнд должен быть чётным числом от 2 до 1000.');
-  requireRule(Number.isInteger(buyIn) && buyIn >= blind*2 && buyIn <= 1000000, 'Стек должен быть от двух больших блайндов до 1 000 000.');
-  return {blind, buyIn, players:[], hand:0, stage:0, board:[], deck:[], button:-1,
+export function roomState(blind, buyIn, mode='holdem') {
+  requireRule(['holdem','bomb'].includes(mode),'Неизвестный режим игры.');
+  if (mode==='bomb') requireRule(Number.isInteger(blind) && blind>=1 && blind<=1000,'Анте должно быть целым числом от 1 до 1000.');
+  else requireRule(Number.isInteger(blind) && blind >= 2 && blind <= 1000 && blind % 2 === 0, 'Большой блайнд должен быть чётным числом от 2 до 1000.');
+  requireRule(Number.isInteger(buyIn) && buyIn >= (mode==='bomb'?blind:blind*2) && buyIn <= 1000000, 'Проверь стартовый стек: минимум одно анте или два больших блайнда, максимум 1 000 000.');
+  return {mode,blind, buyIn, players:[], hand:0, stage:0, board:[], secondBoard:[], deck:[], button:-1,
     actor:-1, bet:0, increment:blind, log:[], payouts:[], deadline:0, showdown:false};
 }
 export function join(r, key, nickname) {
+  requireRule(!r.blocked?.includes(key),'Администратор удалил тебя из этого лобби.');
   if (r.players.some(p => p.key === key)) return;
   const name = typeof nickname === 'string' ? nickname.trim() : '';
   requireRule(name.length >= 1 && name.length <= 20, 'Ник должен содержать от 1 до 20 символов.');
@@ -100,9 +114,11 @@ function turnDeadline(r) {
   return r.deadline && !r.turnMs ? r.deadline - 80000 : r.deadline;
 }
 export function start(r) {
+  requireRule(!r.pausedAt,'Игра на паузе.');
   requireRule(r.stage === 0 || r.stage === 5, 'Раздача уже началась.');
   requireRule(r.players.filter(p => p.chips > 0).length >= 2, 'Для раздачи нужны хотя бы два игрока с фишками.');
-  r.stage = 1; r.hand++; r.board = []; r.deck = shuffledDeck(); r.payouts = []; r.showdown = false;
+  const bomb = r.mode==='bomb';
+  r.stage = 1; r.hand++; r.board = []; r.secondBoard=[]; r.deck = shuffledDeck(); r.payouts = []; r.showdown = false;
   r.bet = r.blind; r.increment = r.blind; r.log = [];
   for (const p of r.players) {
     p.cards = []; p.folded = false; p.round = 0; p.total = 0; p.last = null;
@@ -115,13 +131,23 @@ export function start(r) {
   r.revealAt = 0;
   r.players.forEach((p,i) => {
     p.dealer = i === r.button;
-    p.blindRole = i === small ? 'SB' : i === big ? 'BB' : '';
+    p.blindRole = bomb ? '' : i === small ? 'SB' : i === big ? 'BB' : '';
   });
-  for (let pass=0; pass<2; pass++) {
+  for (let pass=0; pass<(bomb?4:2); pass++) {
     for (let k=1; k<=r.players.length; k++) {
       const p = r.players[(r.button+k)%r.players.length];
       if (p.chips) p.cards.push(r.deck.pop());
     }
+  }
+  if (bomb) {
+    for (const p of r.players.filter(inHand)) {
+      pay(p,r.blind);
+      r.log.push(p.name+' · анте '+p.round);
+      p.status=p.chips?'В игре':'Олл-ин';
+    }
+    dealStreet(r);
+    advance(r,r.button);
+    return;
   }
   for (const [i,size,label] of [[small,r.blind/2,'МБ'],[big,r.blind,'ББ']]) {
     const p = r.players[i]; pay(p,size); p.status = label + ' ' + p.round;
@@ -132,8 +158,8 @@ export function start(r) {
 function finish(r, live) {
   r.revealAt = 0;
   r.payouts = []; r.showdown = live.length > 1;
-  const scores = new Map();
-  if (r.showdown) for (const p of live) scores.set(p, rankSeven([...p.cards,...r.board]));
+  const boards = r.mode==='bomb' && r.showdown ? [r.board,r.secondBoard] : [r.board];
+  const rankings = boards.map(board=>new Map(live.map(p=>[p,r.showdown?handScore(p.cards,board,r.mode):0])));
   const order = Array.from({length:r.players.length}, (_,i) => r.players[(r.button+i+1)%r.players.length]);
   let previous = 0;
   const levels = [...new Set(r.players.map(p => p.total).filter(Boolean))].sort((a,b) => a-b);
@@ -146,21 +172,37 @@ function finish(r, live) {
       continue;
     }
     const eligible = live.length === 1 ? live : contributors.filter(inHand);
-    const high = Math.max(...eligible.map(p => scores.get(p) || 0));
-    const winners = eligible.filter(p => (scores.get(p) || 0) === high);
-    winners.forEach((p,i) => {
-      const won = Math.floor(amount/winners.length) + Number(i < amount%winners.length);
-      p.chips += won;
-      let result = r.payouts.find(x => x.name === p.name);
-      if (!result) {
-        result = {name:p.name, amount:0, label:r.showdown ? categoryNames[Math.floor(high / 15**5)] : 'Все соперники сбросили'};
-        r.payouts.push(result);
-      }
-      result.amount += won;
+    rankings.forEach((scores,index)=>{
+      const share = rankings.length===1 ? amount : index===0 ? Math.ceil(amount/2) : Math.floor(amount/2);
+      const high = Math.max(...eligible.map(p => scores.get(p)));
+      const winners = eligible.filter(p => scores.get(p) === high);
+      winners.forEach((p,i) => {
+        const won = Math.floor(share/winners.length) + Number(i < share%winners.length);
+        if (!won) return;
+        p.chips += won;
+        const board = rankings.length===2 ? index+1 : 0;
+        let result = r.payouts.find(x => x.name === p.name && x.board===board);
+        if (!result) {
+          result = {name:p.name, board, amount:0, label:r.showdown ? categoryNames[Math.floor(high / 15**5)] : 'Все соперники сбросили'};
+          r.payouts.push(result);
+        }
+        result.amount += won;
+      });
     });
   }
   for (const p of r.players) { p.round = 0; p.total = 0; }
   r.stage = 5; r.actor = -1; r.bet = 0; r.deadline = 0;
+  for (let i=r.players.length-1;i>=0;i--) if (r.players[i].removed) removeSeat(r,i);
+}
+function dealStreet(r) {
+  r.stage++;
+  r.deck.pop();
+  const count = r.stage === 2 ? 3 : 1;
+  const boards = r.mode==='bomb' ? [r.board,r.secondBoard] : [r.board];
+  for (const board of boards) for (let i=0;i<count;i++) board.push(r.deck.pop());
+  r.bet=0; r.increment=r.blind;
+  for (const p of r.players) {p.round=0; p.last=null;}
+  r.log.push(stages[r.stage]);
 }
 function advance(r, after) {
   while (true) {
@@ -170,7 +212,14 @@ function advance(r, after) {
     if (active.length < 2) r.bet = Math.max(...live.map(p => p.round));
     const seat = next(r, after, p => available(p) &&
       (p.round < r.bet || (active.length > 1 && p.last === null)));
-    if (seat >= 0) { assignTurn(r,seat); return; }
+    if (seat >= 0) {
+      const p=r.players[seat];
+      if (!p.removed) {assignTurn(r,seat); return;}
+      p.folded=p.round<r.bet; p.last=r.bet;
+      p.status=p.folded?'Фолд':'Чек';
+      r.log.push(p.name+' · '+p.status); after=seat;
+      continue;
+    }
     if (r.stage === 4) { finish(r,live); return; }
     if (active.length < 2) {
       r.actor = -1;
@@ -178,25 +227,25 @@ function advance(r, after) {
       r.revealAt = Date.now() + 1800;
       return;
     }
-    r.stage++;
-    r.deck.pop();
-    const count = r.stage === 2 ? 3 : 1;
-    for (let i=0; i<count; i++) r.board.push(r.deck.pop());
-    r.bet = 0; r.increment = r.blind;
-    for (const p of r.players) { p.round = 0; p.last = null; }
-    r.log.push(stages[r.stage]);
+    dealStreet(r);
     after = r.button;
   }
 }
 
 // Move the shared table forward against its persisted clock, even after a reconnect.
 export function advanceClock(r, now = Date.now()) {
+  if (r.pausedAt) return false;
   if (r.actor >= 0 && now >= turnDeadline(r)) {
     act(r,r.actor,legal(r,r.actor).call ? 'fold' : 'call');
     return true;
   }
   if (!r.revealAt || now < r.revealAt) return false;
   while (r.revealAt && now >= r.revealAt) {
+    if (r.mode==='bomb' && r.secondBoard.length<r.board.length) {
+      r.secondBoard.push(r.deck.pop());
+      r.revealAt+=1800;
+      continue;
+    }
     const count = r.board.length;
     if (count === 5) {
       finish(r,r.players.filter(inHand));
@@ -215,7 +264,7 @@ export function advanceClock(r, now = Date.now()) {
   return true;
 }
 export function legal(r, i) {
-  if (i !== r.actor || i < 0) return null;
+  if (r.pausedAt || i !== r.actor || i < 0) return null;
   const p = r.players[i], max = p.chips + p.round;
   const min = r.bet === 0 ? r.blind : r.bet + r.increment;
   const reopened = p.last === null || r.bet - p.last >= r.increment;
@@ -242,13 +291,54 @@ export function act(r, i, move, amount) {
   r.log.push(p.name + ' · ' + p.status);
   advance(r,i);
 }
+export function removeSeat(r,index) {
+  r.players.splice(index,1);
+  if (index<=r.button) r.button--;
+  if (index<r.actor) r.actor--;
+}
+
+export function manage(r, me, move, target, now=Date.now()) {
+  requireRule(me===0,'Только администратор управляет столом.');
+  if (move==='start') return start(r);
+  if (move==='pause') {
+    requireRule(!r.pausedAt,'Игра уже на паузе.');
+    r.pausedAt=now;
+  } else if (move==='resume') {
+    requireRule(r.pausedAt,'Игра уже продолжается.');
+    const elapsed=now-r.pausedAt;
+    if (r.deadline) r.deadline+=elapsed;
+    if (r.revealAt) r.revealAt+=elapsed;
+    r.pausedAt=0;
+    if (r.players[r.actor]?.removed) advance(r,r.actor-1);
+  } else if (move==='restart') {
+    const seated=r.players.filter(p=>!p.removed);
+    Object.assign(r,roomState(r.blind,r.buyIn,r.mode),{pausedAt:0,revealAt:0});
+    for (const p of seated) join(r,p.key,p.name);
+    if (r.players.length>=2) start(r);
+  } else if (move==='kick') {
+    const index=r.players.findIndex(p=>p.name===target && !p.removed);
+    requireRule(index>0,'Выбери другого игрока за столом.');
+    const p=r.players[index];
+    (r.blocked ||= []).push(p.key);
+    if (r.stage===0 || r.stage===5 || !p.cards.length) removeSeat(r,index);
+    else {
+      p.removed=true;
+      r.log.push(p.name+' · удалён из лобби');
+      if (index===r.actor && !r.pausedAt) advance(r,index-1);
+    }
+  }
+}
+
 export function view(r, key, version) {
   const me = r.players.findIndex(p => p.key === key);
-  requireRule(me >= 0, 'Сначала зайди за стол.');
+  requireRule(me >= 0 && !r.players[me].removed, 'Сначала зайди за стол.');
   return {version, me, blind:r.blind,buyIn:r.buyIn,hand:r.hand,stage:r.stage,stageName:stages[r.stage], board:r.board,
+    mode:r.mode || 'holdem',secondBoard:r.secondBoard || [],pausedAt:r.pausedAt || 0,admin:me===0,
     button:r.button, actor:r.actor, bet:r.bet, deadline:turnDeadline(r), revealAt:r.revealAt || 0,
-    handLabel:handLabel(r.players[me].cards,r.board), pot:r.players.reduce((s,p) => s+p.total,0),
-    players:r.players.map((p,i) => ({name:p.name,chips:p.chips, round:p.round, folded:p.folded,status:p.status,
+    handLabel:handLabel(r.players[me].cards,r.board,r.mode),
+    secondLabel:r.mode==='bomb' ? handLabel(r.players[me].cards,r.secondBoard,r.mode) : '',
+    pot:r.players.reduce((s,p) => s+p.total,0),
+    players:r.players.map((p,i) => ({name:p.name,chips:p.chips, round:p.round, folded:p.folded,removed:!!p.removed,status:p.removed?'Удалён':p.status,
       dealer:p.dealer ?? (i===r.button && !!p.cards.length),
       blindRole:p.blindRole ?? (r.log[0]?.startsWith(p.name+' · МБ ') ? 'SB' : r.log[1]?.startsWith(p.name+' · ББ ') ? 'BB' : ''),
       cards:i===me || ((r.showdown || r.revealAt) && inHand(p)) ? p.cards : p.cards.map(()=>null)})),

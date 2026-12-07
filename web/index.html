@@ -17,27 +17,35 @@
       <span class="playing-card first"><b>K</b><i>♠</i><strong>♠</strong></span>
       <span class="playing-card second"><b>A</b><i>♦</i><strong>♦</strong></span>
       </div><span class="token gold t1"></span><span class="token gold t2"></span><span class="token blue t3"></span></div>
-    <div class="cover-text"><p class="eyebrow">Безлимитный холдем</p><h1>Покер<br>с друзьями<span>.</span></h1><p>Приватный стол · 2–9 игроков</p></div>
+    <div class="cover-text"><p class="eyebrow" id="cover-mode">Техасский холдем</p><h1>Покер<br>с друзьями<span>.</span></h1><p>Приватный стол · 2–9 игроков</p></div>
   </div>
   <form id="entry" class="entry">
     <h2 id="form-title">Создать стол</h2><p id="intro">Задай блайнды и отправь друзьям приглашение.</p>
     <label>Твой ник<input id="nick" maxlength="20" autocomplete="nickname" placeholder="Введите имя" required></label>
-    <div id="settings" class="pair"><label>Стартовый стек<input id="buyin" type="number" value="2000" min="4" max="1000000" required></label><label>Большой блайнд<input id="blind" type="number" value="20" min="2" max="1000" step="2" required></label></div>
+    <div id="settings">
+      <label>Режим стола<select id="mode"><option value="holdem">Техасский холдем</option><option value="bomb">Bomb Pots! · два борда</option></select></label>
+      <p id="mode-help" class="small-info"></p>
+      <div class="pair"><label>Стартовый стек<input id="buyin" type="number" value="2000" min="4" max="1000000" required></label><label><span id="stake-label">Большой блайнд</span><input id="blind" type="number" value="20" min="2" max="1000" step="2" required></label></div>
+    </div>
     <button class="main-button" id="enter">Создать стол</button><a id="resume" hidden>Вернуться за свой стол</a>
   </form>
 </section>
 <section id="room" hidden>
-  <div class="table-heading"><div><p class="eyebrow" id="hand"></p><h1>Техасский холдем</h1></div><button class="utility" id="invite">Пригласить друзей</button></div>
+  <div class="table-heading"><div><p class="eyebrow" id="hand"></p><h1 id="table-mode">Техасский холдем</h1></div><button class="utility" id="invite">Пригласить друзей</button></div>
   <div id="connection" role="status"></div>
   <div class="arena">
     <div class="felt" aria-hidden="true"></div>
-    <div class="center"><span id="street"></span><div id="board" class="cards"></div><div id="pot"></div></div>
+    <div class="center"><span id="street"></span><div class="board-row"><span id="first-tag" class="board-tag" hidden>I</span><div id="board" class="cards"></div></div><div id="second-row" class="board-row" hidden><span class="board-tag">II</span><div id="second-board" class="cards"></div></div><div id="pot"></div></div>
     <div id="seats"></div>
   </div>
   <div class="console">
     <div class="player-hand"><div><p class="eyebrow">Моя рука</p><span id="stack"></span><strong id="combination" aria-live="polite"></strong></div><div id="pocket" class="cards"></div></div>
     <section id="actions" aria-label="Действия игрока"></section>
   </div>
+  <details id="admin-panel" class="history" hidden><summary>Управление лобби</summary>
+    <div class="admin-tools"><button type="button" id="pause">Пауза</button><button type="button" id="restart">Начать игру заново</button>
+    <label>Игрок<select id="kick-target"></select></label><button type="button" id="kick">Убрать игрока</button></div>
+  </details>
   <details class="history"><summary>История раздачи</summary><ol id="log"></ol></details>
 </section>
 <p id="message" role="status" aria-live="polite" hidden></p>
