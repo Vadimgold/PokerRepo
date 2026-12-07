@@ -7,13 +7,17 @@ if (!/^[a-f0-9]{64}$/.test(seatToken || '')) {
   localStorage.setItem('river.key',seatToken);
 }
 
-// All table sounds are synthesized locally after a browser user gesture.
-let audio, noiseBuffer;
-let soundOn = localStorage.getItem('river.sound') !== 'off';
+// После замены звуков установи true. Все точки воспроизведения отмечены «ЗВУК».
+const TABLE_AUDIO_ENABLED = false;
+let audio, shuffleBuffer, slideBuffer;
+let pendingDeal = 0;
+let clockOffset = 0;
+const tableNow = () => Date.now() + clockOffset;
+let soundOn = TABLE_AUDIO_ENABLED && localStorage.getItem('river.sound') !== 'off';
 let lastTurn = '', lastTick = -1;
 function reflectSound() {
-  $('sound').textContent = soundOn ? 'Звук включён' : 'Звук выключен';
-  $('sound').setAttribute('aria-pressed',String(soundOn));
+  $('sound').textContent = !soundOn ? 'Звук выключен' : canPlay() ? 'Звук включён' : 'Включить звук';
+  $('sound').setAttribute('aria-pressed',String(Boolean(canPlay())));
 }
 async function unlockSound() {
   if (!soundOn) return;
@@ -22,17 +26,27 @@ async function unlockSound() {
   try {
     audio ||= new Context();
     if (audio.state !== 'running') await audio.resume();
+    reflectSound();
+    if (pendingDeal && performance.now()-pendingDeal<2000 && canPlay()) playDeal();
   } catch { /* The next gesture can unlock audio on mobile browsers. */ }
 }
-document.addEventListener('pointerdown',unlockSound,{passive:true});
-document.addEventListener('keydown',unlockSound);
-$('sound').onclick=async ()=>{
-  soundOn=!soundOn;
-  localStorage.setItem('river.sound',soundOn?'on':'off');reflectSound();
-  if (soundOn) {await unlockSound();tone(620,0,.12,.07);}
-  else if (audio) await audio.suspend().catch(()=>{});
-};
-reflectSound();
+function unlockFromTable(event) {
+  if (!event.target.closest('#sound')) unlockSound();
+}
+if (TABLE_AUDIO_ENABLED) {
+  $('sound').hidden=false;
+  document.addEventListener('pointerdown',unlockFromTable,{passive:true});
+  document.addEventListener('pointerup',unlockFromTable,{passive:true});
+  document.addEventListener('keydown',unlockFromTable);
+  $('sound').onclick=async ()=>{
+    soundOn=!canPlay();
+    localStorage.setItem('river.sound',soundOn?'on':'off');reflectSound();
+    // ЗВУК: образец тасовки при включении звука.
+    if (soundOn) {await unlockSound();playCards(true);}
+    else if (audio) await audio.suspend().catch(()=>{});
+  };
+  reflectSound();
+}
 function canPlay() {return soundOn && audio?.state==='running';}
 function tone(frequency,delay,duration,volume) {
   if (!canPlay()) return;
@@ -43,54 +57,94 @@ function tone(frequency,delay,duration,volume) {
   osc.connect(gain);gain.connect(audio.destination);osc.start(now);osc.stop(now+duration+.01);
   osc.onended=()=>{osc.disconnect();gain.disconnect();};
 }
-function cardSound(delay,frequency,duration) {
-  if (!canPlay()) return;
-  if (!noiseBuffer) {
-    noiseBuffer=audio.createBuffer(1,Math.ceil(audio.sampleRate*.34),audio.sampleRate);
-    const samples=noiseBuffer.getChannelData(0);
-    for (let i=0;i<samples.length;i++) samples[i]=Math.random()*2-1;
+function makeCardAudio(shuffle) {
+  const rate=audio.sampleRate;
+  const duration=shuffle ? .9 : .24;
+  const buffer=audio.createBuffer(1,Math.ceil(rate*duration),rate);
+  const samples=buffer.getChannelData(0);
+  function scrape(start,duration,pitch,volume) {
+    const offset=Math.round(start*rate),length=Math.round(duration*rate);
+    let low=0,previous=0;
+    for(let i=0;i<length && offset+i<samples.length;i++) {
+      const progress=i/length, time=i/rate;
+      const noise=Math.random()*2-1;
+      low+=.32*(noise-low);
+      const paper=low+.24*(noise-previous);
+      const snap=Math.sin(2*Math.PI*pitch*time)*Math.exp(-70*time);
+      const envelope=Math.min(1,time/.003)*(1-progress)**1.3;
+      samples[offset+i]+=volume*envelope*(paper+.42*snap);
+      previous=noise;
+    }
   }
-  const t=audio.currentTime+delay,src=audio.createBufferSource(),band=audio.createBiquadFilter(),gain=audio.createGain();
-  src.buffer=noiseBuffer;band.type='bandpass';band.Q.value=.8;
-  band.frequency.setValueAtTime(frequency,t);band.frequency.exponentialRampToValueAtTime(frequency*.55,t+duration);
-  gain.gain.setValueAtTime(.0001,t);gain.gain.exponentialRampToValueAtTime(.22,t+.006);
-  gain.gain.exponentialRampToValueAtTime(.0001,t+duration);
-  src.connect(band);band.connect(gain);gain.connect(audio.destination);
-  src.start(t,Math.random()*.1,duration);src.onended=()=>{src.disconnect();band.disconnect();gain.disconnect();};
+  if (shuffle) {
+    scrape(0,.23,260,.48);
+    for(let i=0;i<27;i++) scrape(.15+i*.013+i*i*.00028,.046,380+i*11,.63);
+    scrape(.73,.15,210,.7);
+  } else {
+    scrape(0,.19,450,.83);
+    scrape(.155,.08,235,.78);
+  }
+  let peak=0;
+  for(const sample of samples) peak=Math.max(peak,Math.abs(sample));
+  for(let i=0;i<samples.length;i++) samples[i]*=.82/peak;
+  return buffer;
+}
+function playCards(shuffle,delay=0) {
+  if (!canPlay()) return;
+  const source=audio.createBufferSource();
+  source.buffer=shuffle ? (shuffleBuffer ||= makeCardAudio(true)) : (slideBuffer ||= makeCardAudio(false));
+  source.playbackRate.value=.97+Math.random()*.06;
+  source.connect(audio.destination);source.start(audio.currentTime+delay);
+  source.onended=()=>source.disconnect();
+}
+function playDeal() {
+  pendingDeal=0;
+  // ЗВУК: тасовка колоды в начале раздачи.
+  playCards(true);
+  // ЗВУК: сдача двух карманных карт.
+  playCards(false,.92);playCards(false,1.15);
 }
 function tableSounds(previous,current) {
+  if (!TABLE_AUDIO_ENABLED) return;
   const dealing=previous && current.hand>previous.hand;
   if (dealing) {
-    for (let i=0;i<9;i++) cardSound(i*.032,2400+i*110,.06);
-    cardSound(.34,1850,.13);cardSound(.49,2350,.12);
+    if (canPlay()) playDeal();
+    else if (soundOn) pendingDeal=performance.now();
   } else if (previous && current.hand===previous.hand && current.board.length>previous.board.length) {
+    // ЗВУК: открытие каждой общей карты, в том числе после олл-ина.
     for (let i=previous.board.length;i<current.board.length;i++)
-      cardSound((i-previous.board.length)*.09,2600,.095);
+      playCards(false,(i-previous.board.length)*.16);
   }
   const turn=current.actor===current.me && current.legal ?
     [current.hand,current.stage,current.actor,current.deadline].join('/') : '';
   if (turn!==lastTurn) {
     lastTurn=turn;lastTick=-1;
-    if (turn && current.deadline>Date.now()) {
-      const delay=dealing ? .64 : .06;
+    if (turn && current.deadline>tableNow()) {
+      const delay=dealing ? 1.42 : .06;
+      // ЗВУК: очередь игрока принимать решение.
       tone(554,delay,.13,.085);tone(831,delay+.13,.22,.075);
     }
   }
 }
 function updateClock() {
   if (!state || state.actor<0 || !state.deadline) return;
-  const secs=Math.max(0,Math.ceil((state.deadline-Date.now())/1000));
+  const remaining=Math.max(0,state.deadline-tableNow());
+  const secs=Math.ceil(remaining/1000);
   const label=$('clock');
   if(label) {
     label.textContent=Math.floor(secs/60)+':'+String(secs%60).padStart(2,'0');
     label.classList.toggle('urgent',secs<=10);
+    const bar=$('turn-bar');
+    bar.style.setProperty('--remaining',Math.min(1,remaining/40000));
+    bar.classList.toggle('urgent',secs<=10);
   }
   if(lastTurn && lastTick!==secs && !$('connection').textContent) {
-    if(secs===10 || (secs<=5 && secs>0)) tone(secs===10?700:940,0,.09,.07);
+    // ЗВУК: предупреждение за десять секунд и отсчёт последних пяти.
+    if(secs>0 && secs<=10 && (lastTick>10 || lastTick<0 || secs<=5)) tone(secs>5?700:940,0,.09,.10);
+    // ЗВУК: время хода истекло.
     if(secs===0 && lastTick>0) tone(415,0,.17,.07);
   }
   lastTick=secs;
-  updateTimeout();
 }
 setInterval(updateClock,250);
 
@@ -112,6 +166,8 @@ async function request(body, since) {
   const path='/api/rooms'+(roomId?'/'+roomId:'')+(since?'?v='+since:'');
   const res=await fetch(path,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+seatToken,...(body?{'Content-Type':'application/json'}:{})},
     body:body?JSON.stringify(body):null,cache:'no-store'});
+  const time=res.headers.get('X-Table-Time');
+  if (time) clockOffset=Number(time)-Date.now();
   if (res.status===204) return {};
   const data=await res.json();
   if (!res.ok) throw new Error(data.error || 'Сервер недоступен.');
@@ -119,8 +175,9 @@ async function request(body, since) {
 }
 function schedule() {
   clearTimeout(timer);
-  const active=state?.actor>=0;
-  if (roomId && (!document.hidden || active)) timer=setTimeout(refresh,document.hidden?3500:state?1400:4500);
+  const active=state?.actor>=0 || state?.revealAt;
+  const delay=state?.revealAt ? Math.min(1400,Math.max(150,state.revealAt-tableNow()+45)) : state?1400:4500;
+  if (roomId && (!document.hidden || active)) timer=setTimeout(refresh,document.hidden?3500:delay);
 }
 async function refresh() {
   if (!roomId || busy) return;
@@ -132,7 +189,7 @@ async function refresh() {
       $('form-title').textContent='Занять место'; $('enter').textContent='Войти за стол';
       $('intro').textContent='Игроков: '+data.count+'/9 · Стек '+fmt(data.buyIn)+' · Блайнды '+data.blind/2+'/'+data.blind;
       $('enter').disabled=false;
-    } else updateTimeout();
+    }
   } catch(e) {
     if (state) $('connection').textContent='Связь прервана. Восстанавливаем соединение…';
     else { $('intro').textContent=e.message; $('enter').disabled=true; }
@@ -187,7 +244,13 @@ function drawSeats() {
     seat.className='seat'+(i===state.me?' mine':'')+(i===state.actor?' active':'')+(p.folded?' folded':'');
     const name=el('strong',p.name+(i===state.me?' · ты':''));name.title=p.name;
     seat.replaceChildren(name,el('span',fmt(p.chips),'chips'),el('small',p.status));
-    if(i===state.button) {const dealer=el('span','D','dealer');dealer.title='Дилер';seat.append(dealer);}
+    const markers=el('div',undefined,'markers');
+    for(const [role,title] of [[p.dealer?'D':'','Дилер'],[p.blindRole,p.blindRole==='SB'?'Малый блайнд':'Большой блайнд']]) {
+      if(!role) continue;
+      const chip=el('span',role,'marker marker-'+role);
+      chip.title=title;chip.setAttribute('aria-label',title);markers.append(chip);
+    }
+    seat.append(markers);
     if(p.cards.length && i!==state.me && !p.folded) {
       const hand=el('div',undefined,'seat-hand');
       for(const value of p.cards) {
@@ -217,12 +280,10 @@ function show(snapshot) {
     const n=card(me.cards[i]);if(previous && previous.hand!==state.hand && me.cards.length) n.classList.add('fresh');return n;
   }));
   $('stack').textContent='Стек '+fmt(me.chips);
+  $('combination').textContent=state.handLabel;
   $('pot').textContent=state.stage===5?'Раздача завершена':'Банк · '+fmt(state.pot);
   $('log').replaceChildren(...state.log.map(line=>el('li',line)));
   renderActions();tableSounds(previous,state);updateClock();
-}
-function updateTimeout() {
-  const b=$('timeout'); if(b) b.hidden=Date.now()<state.deadline;
 }
 function renderActions() {
   const area=$('actions');area.replaceChildren();
@@ -238,12 +299,17 @@ function renderActions() {
     deal.disabled=!ready;between.append(deal,btn('Покинуть стол',()=>move('leave'),'secondary wide'));
     return;
   }
+  if(state.revealAt) {
+    area.append(el('h2','Олл-ин · вскрытие'),el('p',state.board.length===5?'Определяем победителя…':'Открываем общие карты…','small-info'));
+    return;
+  }
   const turnLine=el('div',undefined,'turn-line');
   const clock=el('span',undefined,'clock');clock.id='clock';clock.title='Осталось времени на ход';
   turnLine.append(el('h2',state.legal?'Твой ход':'Ходит '+state.players[state.actor].name),clock);area.append(turnLine);
+  const bar=el('div',undefined,'turn-bar');bar.id='turn-bar';bar.setAttribute('aria-hidden','true');area.append(bar);
   if (!state.legal) {
     area.append(el('p',!player.cards.length?'Ты присоединишься к следующей раздаче.':player.folded?'Ты сбросил карты.':!player.chips?'Ты в олл-ине.':'Ждём решения игрока.','small-info'));
-    const skip=btn('Завершить просроченный ход',()=>move('timeout'));skip.id='timeout';area.append(skip);updateTimeout();return;
+    return;
   }
   const l=state.legal;
   const layout=el('div',undefined,'action-layout');area.append(layout);

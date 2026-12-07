@@ -3,4 +3,15 @@ dist/
 *.sqlite*
 *.tgz
 .sites-runtime/
+.openai/
+.wrangler/
+.env
+.env.*
+.dev.vars
+.dev.vars.*
+*.pem
+*.key
+*.p12
+*.pfx
+*.log
 

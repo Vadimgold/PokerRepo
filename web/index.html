@@ -8,7 +8,7 @@
 </head>
 <body>
 <header class="header"><a href="/" class="brand"><span class="mark" aria-hidden="true">♠</span>Ривер</a>
-  <button id="sound" class="utility" type="button" aria-pressed="true">Звук включён</button>
+  <button id="sound" class="utility" type="button" aria-pressed="false" hidden>Включить звук</button>
 </header>
 <main>
 <section id="lobby" class="lobby">
@@ -35,7 +35,7 @@
     <div id="seats"></div>
   </div>
   <div class="console">
-    <div class="player-hand"><div><p class="eyebrow">Моя рука</p><span id="stack"></span></div><div id="pocket" class="cards"></div></div>
+    <div class="player-hand"><div><p class="eyebrow">Моя рука</p><span id="stack"></span><strong id="combination" aria-live="polite"></strong></div><div id="pocket" class="cards"></div></div>
     <section id="actions" aria-label="Действия игрока"></section>
   </div>
   <details class="history"><summary>История раздачи</summary><ol id="log"></ol></details>

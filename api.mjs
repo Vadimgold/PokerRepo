@@ -1,7 +1,7 @@
-import {GameError,roomState,join,start,act,view,legal} from './engine.mjs';
+import {GameError,roomState,join,start,act,view,advanceClock} from './engine.mjs';
 
 function reply(data, status=200) {
-  return Response.json(data,{status,headers:{'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'}});
+  return Response.json(data,{status,headers:{'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff','X-Table-Time':String(Date.now())}});
 }
 
 export async function api(request, db) {
@@ -29,10 +29,22 @@ export async function api(request, db) {
       return reply({id,state:view(r,key,1)},201);
     }
     const id = route[1];
-    const row = await db.prepare('SELECT version,state FROM rooms WHERE id=?').bind(id).first();
+    const readRoom = () => db.prepare('SELECT version,state FROM rooms WHERE id=?').bind(id).first();
+    const saveRoom = (room,version) => db.prepare('UPDATE rooms SET state=?,version=version+1 WHERE id=? AND version=?').bind(JSON.stringify(room),id,version).run();
+    let row = await readRoom();
     if (!row) return reply({error:'Стол по этой ссылке не найден.'},404);
-    const r = JSON.parse(row.state);
-    const me = r.players.findIndex(p=>p.key === key);
+    let r = JSON.parse(row.state);
+    let me = r.players.findIndex(p=>p.key === key);
+    if (me >= 0 && advanceClock(r)) {
+      const result = await saveRoom(r,row.version);
+      if (result.meta.changes === 1) row.version++;
+      else {
+        row = await readRoom();
+        r = JSON.parse(row.state);
+        me = r.players.findIndex(p=>p.key === key);
+      }
+      if (body.move === 'timeout' && me >= 0) return reply({state:view(r,key,row.version)});
+    }
     if (request.method === 'GET') {
       if (me < 0) return reply({join:true,blind:r.blind,buyIn:r.buyIn,count:r.players.length});
       if (url.searchParams.get('v') === String(row.version)) return new Response(null,{status:204,headers:{'Cache-Control':'no-store'}});
@@ -52,11 +64,10 @@ export async function api(request, db) {
         if (r.stage !== 0 && r.stage !== 5) throw new GameError('Покинуть место можно между раздачами.');
         r.players.splice(me,1); if (me <= r.button) r.button--;
       } else if (body.move === 'timeout') {
-        if (r.actor < 0 || Date.now() < r.deadline) throw new GameError('Время хода ещё не истекло.');
-        act(r,r.actor,legal(r,r.actor).call ? 'fold' : 'call');
+        throw new GameError('Время хода ещё не истекло.');
       } else act(r,me,body.move,body.amount);
     }
-    const saved = await db.prepare('UPDATE rooms SET state=?,version=version+1 WHERE id=? AND version=?').bind(JSON.stringify(r),id,row.version).run();
+    const saved = await saveRoom(r,row.version);
     if (saved.meta.changes !== 1) return reply({error:'Стол обновился. Повтори действие.'},409);
     return reply(body.move === 'leave' ? {left:true} : {state:view(r,key,row.version+1)});
   } catch (e) {
